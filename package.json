@@ -1,0 +1,9 @@
+{
+  "name": "cyberpunk-maze",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "rm -rf dist && mkdir -p dist && cp cyberpunk-maze.html dist/index.html",
+    "start": "python3 -m http.server 5173"
+  }
+}
