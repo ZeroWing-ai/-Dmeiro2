@@ -664,8 +664,8 @@
         }
 
         function addEnemies(mazeData) {
-            // Number of enemies scales lightly with level
-            const enemyCount = Math.min(1 + Math.floor(gameState.level), 6);
+            // Number of enemies scales gently with level
+            const enemyCount = Math.min(1 + Math.floor(gameState.level / 2), 3);
             const candidates = [];
             const size = gameState.mazeSize;
             const offset = size / 2;
@@ -677,7 +677,7 @@
                         const wz = z - offset;
                         const dStart = Math.hypot(wx - gameState.playerPosition.x, wz - gameState.playerPosition.z);
                         const dGoal = Math.hypot(wx - gameState.goalPosition.x, wz - gameState.goalPosition.z);
-                        if (dStart > 3 && dGoal > 2) {
+                        if (dStart > 5 && dGoal > 3) {
                             candidates.push({ x, z });
                         }
                     }
@@ -696,9 +696,10 @@
                 enemy.castShadow = true;
                 enemy.userData = {
                     type: 'enemy',
-                    speed: 0.06 + Math.min(0.02 * (gameState.level - 1), 0.06),
+                    speed: 0.04 + Math.min(0.01 * (gameState.level - 1), 0.04),
                     state: 'patrol',
                     target: null,
+                    cooldown: 0
                 };
                 if (mazeGroup) mazeGroup.add(enemy);
             }
@@ -1338,7 +1339,21 @@
             const size = gameState.mazeSize;
             const offset = size / 2;
             const playerPos = new THREE.Vector3(gameState.playerPosition.x, 0, gameState.playerPosition.z);
-            const chaseRadius = 5.0;
+            const chaseRadius = 3.5;
+
+            const hasLineOfSight = (x1, z1, x2, z2) => {
+                const steps = 24;
+                for (let i = 0; i <= steps; i++) {
+                    const t = i / steps;
+                    const x = x1 + (x2 - x1) * t;
+                    const z = z1 + (z2 - z1) * t;
+                    const gx = Math.floor(x + offset);
+                    const gz = Math.floor(z + offset);
+                    if (gx < 0 || gz < 0 || gx >= size || gz >= size) return false;
+                    if (mazeData[gx] && mazeData[gx][gz] === 1) return false;
+                }
+                return true;
+            };
 
             const neighbors = [
                 { dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 }
@@ -1351,7 +1366,7 @@
 
                 // Collision with player
                 const dist = obj.position.distanceTo(playerPos);
-                if (dist < 0.55 && !gameState.isGameOver) {
+                if (dist < 0.45 && !gameState.isGameOver) {
                     gameOver();
                     return;
                 }
@@ -1363,7 +1378,7 @@
                     const gz = Math.round(obj.position.z + offset);
                     // Decide chase or patrol
                     const dToPlayer = Math.hypot(playerPos.x - obj.position.x, playerPos.z - obj.position.z);
-                    const chasing = dToPlayer < chaseRadius;
+                    const chasing = dToPlayer < chaseRadius && hasLineOfSight(obj.position.x, obj.position.z, playerPos.x, playerPos.z);
 
                     let next = null;
                     if (chasing) {
@@ -1384,24 +1399,34 @@
                         // Patrol: pick a random open neighbor
                         const open = neighbors.filter(({ dx, dz }) => isOpen(gx + dx, gz + dz));
                         if (open.length > 0) {
-                            const pick = open[Math.floor(Math.random() * open.length)];
-                            next = { x: (gx + pick.dx) - offset, z: (gz + pick.dz) - offset };
+                            // 20% chance to pause (no move)
+                            if (Math.random() < 0.2) {
+                                next = { x: gx - offset, z: gz - offset };
+                            } else {
+                                const pick = open[Math.floor(Math.random() * open.length)];
+                                next = { x: (gx + pick.dx) - offset, z: (gz + pick.dz) - offset };
+                            }
                         } else {
                             next = { x: gx - offset, z: gz - offset };
                         }
                     }
                     obj.userData.target = new THREE.Vector3(next.x, obj.position.y, next.z);
+                    obj.userData.cooldown = 8 + Math.floor(Math.random() * 8); // wait a few frames before next decision
                 }
 
                 // Move towards target
-                const dir = new THREE.Vector3().subVectors(obj.userData.target, obj.position);
-                const len = dir.length();
-                if (len > 0.0001) {
-                    dir.normalize();
-                    const speed = obj.userData.speed || 0.06;
-                    obj.position.addScaledVector(dir, Math.min(speed, len));
-                    // Bobbing
-                    obj.position.y = 0.28 + Math.sin(Date.now() * 0.01 + obj.id) * 0.02;
+                if (obj.userData.cooldown > 0) {
+                    obj.userData.cooldown--;
+                } else {
+                    const dir = new THREE.Vector3().subVectors(obj.userData.target, obj.position);
+                    const len = dir.length();
+                    if (len > 0.0001) {
+                        dir.normalize();
+                        const speed = obj.userData.speed || 0.04;
+                        obj.position.addScaledVector(dir, Math.min(speed, len));
+                        // Bobbing
+                        obj.position.y = 0.28 + Math.sin(Date.now() * 0.01 + obj.id) * 0.02;
+                    }
                 }
             });
         }
