@@ -352,11 +352,14 @@
             
             // Add collectibles
             addCollectibles(mazeData);
-            
-            
+
+
             // Add goal
             addGoal();
-            
+
+            // Add enemies
+            addEnemies(mazeData);
+
         }
         
         function createMazeData(size) {
@@ -658,6 +661,47 @@
             if (mazeGroup) mazeGroup.add(ring);
             
             goal.ring = ring;
+        }
+
+        function addEnemies(mazeData) {
+            // Number of enemies scales lightly with level
+            const enemyCount = Math.min(1 + Math.floor(gameState.level), 6);
+            const candidates = [];
+            const size = gameState.mazeSize;
+            const offset = size / 2;
+            // Collect walkable cells away from player and goal
+            for (let x = 1; x < size - 1; x++) {
+                for (let z = 1; z < size - 1; z++) {
+                    if (mazeData[x][z] === 0) {
+                        const wx = x - offset;
+                        const wz = z - offset;
+                        const dStart = Math.hypot(wx - gameState.playerPosition.x, wz - gameState.playerPosition.z);
+                        const dGoal = Math.hypot(wx - gameState.goalPosition.x, wz - gameState.goalPosition.z);
+                        if (dStart > 3 && dGoal > 2) {
+                            candidates.push({ x, z });
+                        }
+                    }
+                }
+            }
+            for (let i = 0; i < enemyCount && candidates.length > 0; i++) {
+                const idx = Math.floor(Math.random() * candidates.length);
+                const { x, z } = candidates.splice(idx, 1)[0];
+                const wx = x - offset;
+                const wz = z - offset;
+
+                const geo = new THREE.IcosahedronGeometry(0.28, 0);
+                const mat = new THREE.MeshPhongMaterial({ color: 0xff3344, emissive: 0x330000, shininess: 80 });
+                const enemy = new THREE.Mesh(geo, mat);
+                enemy.position.set(wx, 0.28, wz);
+                enemy.castShadow = true;
+                enemy.userData = {
+                    type: 'enemy',
+                    speed: 0.06 + Math.min(0.02 * (gameState.level - 1), 0.06),
+                    state: 'patrol',
+                    target: null,
+                };
+                if (mazeGroup) mazeGroup.add(enemy);
+            }
         }
         
         function addEventListeners() {
@@ -1173,6 +1217,7 @@
         }
         
         function handleMovement() {
+            if (gameState.isGameOver || gameState.levelComplete) return;
             const moveSpeed = gameState.boosterActive ? 0.15 : 0.08;
             let newX = gameState.playerPosition.x;
             let newZ = gameState.playerPosition.z;
@@ -1286,6 +1331,79 @@
             
             // Update mini-map
             updateMiniMap();
+        }
+
+        function updateEnemies() {
+            if (!mazeGroup || gameState.isGameOver) return;
+            const size = gameState.mazeSize;
+            const offset = size / 2;
+            const playerPos = new THREE.Vector3(gameState.playerPosition.x, 0, gameState.playerPosition.z);
+            const chaseRadius = 5.0;
+
+            const neighbors = [
+                { dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 }
+            ];
+
+            const isOpen = (gx, gz) => gx >= 0 && gz >= 0 && gx < size && gz < size && mazeData[gx] && mazeData[gx][gz] === 0;
+
+            mazeGroup.traverse((obj) => {
+                if (!(obj.userData && obj.userData.type === 'enemy')) return;
+
+                // Collision with player
+                const dist = obj.position.distanceTo(playerPos);
+                if (dist < 0.55 && !gameState.isGameOver) {
+                    gameOver();
+                    return;
+                }
+
+                // Determine target if none or reached
+                if (!obj.userData.target || obj.position.distanceTo(obj.userData.target) < 0.05) {
+                    // Current grid cell
+                    const gx = Math.round(obj.position.x + offset);
+                    const gz = Math.round(obj.position.z + offset);
+                    // Decide chase or patrol
+                    const dToPlayer = Math.hypot(playerPos.x - obj.position.x, playerPos.z - obj.position.z);
+                    const chasing = dToPlayer < chaseRadius;
+
+                    let next = null;
+                    if (chasing) {
+                        // Choose neighbor that minimizes distance to player
+                        let best = Infinity;
+                        neighbors.forEach(({ dx, dz }) => {
+                            const ngx = gx + dx, ngz = gz + dz;
+                            if (isOpen(ngx, ngz)) {
+                                const wx = ngx - offset, wz = ngz - offset;
+                                const d = Math.hypot(playerPos.x - wx, playerPos.z - wz);
+                                if (d < best) {
+                                    best = d; next = { x: wx, z: wz };
+                                }
+                            }
+                        });
+                    }
+                    if (!next) {
+                        // Patrol: pick a random open neighbor
+                        const open = neighbors.filter(({ dx, dz }) => isOpen(gx + dx, gz + dz));
+                        if (open.length > 0) {
+                            const pick = open[Math.floor(Math.random() * open.length)];
+                            next = { x: (gx + pick.dx) - offset, z: (gz + pick.dz) - offset };
+                        } else {
+                            next = { x: gx - offset, z: gz - offset };
+                        }
+                    }
+                    obj.userData.target = new THREE.Vector3(next.x, obj.position.y, next.z);
+                }
+
+                // Move towards target
+                const dir = new THREE.Vector3().subVectors(obj.userData.target, obj.position);
+                const len = dir.length();
+                if (len > 0.0001) {
+                    dir.normalize();
+                    const speed = obj.userData.speed || 0.06;
+                    obj.position.addScaledVector(dir, Math.min(speed, len));
+                    // Bobbing
+                    obj.position.y = 0.28 + Math.sin(Date.now() * 0.01 + obj.id) * 0.02;
+                }
+            });
         }
         
         function checkCollectibles() {
@@ -1526,6 +1644,25 @@
                     }
                 });
             }
+
+            // Enemy dots (red)
+            if (mazeGroup) {
+                mazeGroup.traverse((object) => {
+                    if (object.userData && object.userData.type === 'enemy') {
+                        const enemyDot = document.createElement('div');
+                        enemyDot.style.position = 'absolute';
+                        enemyDot.style.width = '6px';
+                        enemyDot.style.height = '6px';
+                        enemyDot.style.backgroundColor = '#ff3333';
+                        enemyDot.style.borderRadius = '50%';
+                        enemyDot.style.left = ((object.position.x + gameState.mazeSize/2) * scale - 3) + 'px';
+                        enemyDot.style.top = ((object.position.z + gameState.mazeSize/2) * scale - 3) + 'px';
+                        enemyDot.style.boxShadow = '0 0 8px #ff3333';
+                        enemyDot.style.zIndex = '9';
+                        miniMap.appendChild(enemyDot);
+                    }
+                });
+            }
             
             // Goal dot
             const goalDot = document.createElement('div');
@@ -1555,6 +1692,7 @@
             requestAnimationFrame(animate);
             
             handleMovement();
+            updateEnemies();
             updateParticles();
             
             // Animate objects
